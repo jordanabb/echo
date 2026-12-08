@@ -55,6 +55,7 @@ ECHO REVAMP/
 packages/etl/clean_output_national/
 packages/etl/clean_output/
 packages/etl/prod_export/
+packages/etl/results_comparison/
 
 # Line-wrapped copies of the docs, kept for sharing outside the repo. The .md
 # files are canonical; committing both would let them drift apart.

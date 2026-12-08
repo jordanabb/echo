@@ -52,8 +52,11 @@ def read_shapefile(path, year_filter, level_override):
     rows = []
     skipped_year = 0
     with fiona.open(str(path)) as src:
-        available = set(src.schema['properties'])
-        missing = {'GEOID', 'Year', 'Name'} - available
+        # Match column names case-insensitively: the county and congressional
+        # shapefiles spell them 'year' and 'NAME'.
+        column = {c.lower(): c for c in src.schema['properties']}
+        missing = {'GEOID', 'Year', 'Name'} - {c for c in ('GEOID', 'Year', 'Name')
+                                               if c.lower() in column}
         if missing:
             logging.error(f"{path}: missing column(s) {sorted(missing)}")
             logging.error("Expected an ECHO-format shapefile: Year, State, GEOID, Name"
@@ -61,21 +64,21 @@ def read_shapefile(path, year_filter, level_override):
             logging.error("Raw Census files need prepare_legislative_boundaries.py first.")
             sys.exit(1)
 
-        has_house = 'house' in available
+        has_house = 'house' in column
         for feature in src:
             props = feature['properties']
-            year = str(props['Year']).strip()
+            year = str(props[column['year']]).strip()
             if year_filter and year != str(year_filter):
                 skipped_year += 1
                 continue
 
-            geo_id = str(props['GEOID']).strip()
+            geo_id = str(props[column['geoid']]).strip()
 
             if level_override:
                 level = level_override
-            elif has_house and props.get('house'):
+            elif has_house and props.get(column['house']):
                 # 'upper' is the state senate; anything else is the lower chamber.
-                level = 'sldu' if str(props['house']).strip().lower() == 'upper' else 'sldl'
+                level = 'sldu' if str(props[column['house']]).strip().lower() == 'upper' else 'sldl'
             else:
                 level = GEOID_WIDTH_TO_LEVEL.get(len(geo_id))
                 if not level:
@@ -93,7 +96,7 @@ def read_shapefile(path, year_filter, level_override):
 
             rows.append({
                 'geo_id': geo_id,
-                'geo_name': str(props['Name']).strip(),
+                'geo_name': str(props[column['name']]).strip(),
                 'geo_level': level,
                 'year': int(year),
                 'state_fips': geo_id[:2],

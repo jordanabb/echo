@@ -1,12 +1,23 @@
 """
-create_national.py - National-scale ETL for ECHO REVAMP data.
+create_national_new.py - National-scale ETL for ECHO REVAMP data.
 
-TWO-PHASE approach:
-  Phase 1 (this script): Process shapefile PROPERTIES + CSVs → geographies.csv + results.csv
-  Phase 2 (convert_shapefiles.py): Convert shapefiles → GeoJSON (slow, run separately)
+Process shapefile PROPERTIES + CSVs → geographies.csv + results.csv in
+clean_output_national/. Run from packages/etl.
 
-This runs INDEPENDENTLY of the existing create_sample.py pipeline
-so the current production data is never touched.
+    python3 create_national_new.py                    # every year
+    python3 create_national_new.py --results-only     # reuse the existing geographies.csv
+    python3 create_national_new.py --year 2024        # one year, into year_2024/
+
+Adding a year (e.g. 2024):
+  1. Add the year's boundaries to the shapefiles in SHAPEFILE_MAP (same columns)
+     and its rows to the source CSVs.
+  2. python3 create_national_new.py --year 2024
+  3. python3 load_geographies.py --shapefile <each shapefile> --year 2024
+     (loads the new geographies WITH their boundaries; do this before step 4,
+     which would otherwise add them without boundaries)
+  4. CLEAN_DATA_DIR=clean_output_national/year_2024/ python3 load_data_to_db.py
+  5. python ../../scripts/echo.py sync-indicators, then deploy-backend
+  6. python ../../scripts/echo.py export-prod, so S3 matches production
 """
 
 import pandas as pd
@@ -290,8 +301,11 @@ def extract_geographies():
 # =============================================================
 # STEP 2: Process CSVs → Long-format results
 # =============================================================
-def process_csvs(master_geos):
-    """Read all ACS + CCD CSVs, merge, rename, and melt to long format."""
+def process_csvs(master_geos, years=None):
+    """Read all ACS + CCD CSVs, merge, rename, and melt to long format.
+
+    `years`, if given, keeps only those years from every CSV.
+    """
     logging.info("=== Processing CSV Data ===")
 
     all_results = []
@@ -340,6 +354,15 @@ def process_csvs(master_geos):
             if 'geo_id' not in df.columns or 'year' not in df.columns:
                 logging.warning(f"  Missing geo_id or year column in {csv_info['filename']}, skipping.")
                 continue
+
+            # Filter years here, not only through master_geos: legislative files
+            # with a 'house' column are never joined to geographies on year, so
+            # other years would otherwise pass straight through.
+            if years:
+                df = df[pd.to_numeric(df['year'], errors='coerce').isin(years)].copy()
+                if df.empty:
+                    logging.warning(f"  No rows for year(s) {sorted(years)} in {csv_info['filename']}.")
+                    continue
 
             # Format geo_ids
             if geo_type == 'legislative':
@@ -454,82 +477,8 @@ def process_csvs(master_geos):
 # =============================================================
 # MAIN
 # =============================================================
-if __name__ == "__main__":
-    import argparse
+GEO_LEVELS = ['county', 'tract', 'school_district', 'congressional_district', 'sldu', 'sldl']
 
-    parser = argparse.ArgumentParser(description="ECHO national ETL")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--results-only",
-        action="store_true",
-        help="Rebuild results.csv from the existing geographies.csv; "
-             "skip shapefile extraction and leave geographies.csv untouched.",
-    )
-    mode.add_argument(
-        "--geographies-only",
-        action="store_true",
-        help="Rebuild geographies.csv from the shapefiles; "
-             "skip CSV processing and leave results.csv untouched.",
-    )
-    args = parser.parse_args()
-
-    logging.info("===== ECHO National Data Processing =====")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-    geo_path = os.path.join(OUTPUT_DIR, "geographies.csv")
-    results_path = os.path.join(OUTPUT_DIR, "results.csv")
-
-    # Step 1: Get geographies (from shapefiles, or from the existing CSV)
-    if args.results_only:
-        if not os.path.exists(geo_path):
-            logging.error(f"{geo_path} not found. Run once without --results-only to create it.")
-            exit(1)
-        master_geos = pd.read_csv(geo_path, dtype={'geo_id': str, 'geo_level': str})
-        missing = {'geo_id', 'geo_level', 'year'} - set(master_geos.columns)
-        if missing:
-            logging.error(f"{geo_path} is missing required columns: {sorted(missing)}")
-            exit(1)
-        logging.info(f"Loaded {len(master_geos)} existing geographies from {geo_path} (results-only mode)")
-    else:
-        master_geos = extract_geographies()
-        if master_geos is None or master_geos.empty:
-            logging.error("No geographies produced. Exiting.")
-            exit(1)
-
-    # Step 2: Process CSVs (skipped in geographies-only mode)
-    master_results = None
-    if not args.geographies_only:
-        master_results = process_csvs(master_geos)
-        if master_results is None or master_results.empty:
-            logging.error("No results produced. Exiting.")
-            exit(1)
-
-    # Step 3: Save outputs
-    if not args.results_only:
-        master_geos.to_csv(geo_path, index=False)
-        logging.info(f"Saved geographies to {geo_path}")
-
-    if master_results is not None:
-        master_results.to_csv(results_path, index=False)
-        logging.info(f"Saved results to {results_path}")
-
-    # Summary
-    logging.info("=== Summary ===")
-    if not args.results_only:
-        logging.info(f"Geographies: {len(master_geos)} rows")
-        for level, count in master_geos['geo_level'].value_counts().items():
-            logging.info(f"  {level}: {count}")
-    if master_results is not None:
-        logging.info(f"Results: {len(master_results)} rows")
-        logging.info(f"Indicators: {master_results['indicator_id'].nunique()}")
-        for ind, count in master_results['indicator_id'].value_counts().items():
-            logging.info(f"  {ind}: {count}")
-        logging.info(f"Years: {sorted(master_results['year'].unique())}")
-    logging.info("===== Done! =====")
-
-# =============================================================
-# MAIN w Yr Filter 
-# =============================================================
 if __name__ == "__main__":
     import argparse
 
@@ -546,7 +495,6 @@ if __name__ == "__main__":
 
     logging.info("===== ECHO National Data Processing =====")
 
-    read_dir = OUTPUT_DIR   # where the full geographies.csv lives (results-only mode)
     if args.year:
         write_dir = os.path.join(OUTPUT_DIR, "year_" + "_".join(str(y) for y in sorted(args.year)))
         logging.info(f"Year filter {sorted(args.year)} -> writing to {write_dir}")
@@ -554,7 +502,11 @@ if __name__ == "__main__":
         write_dir = OUTPUT_DIR
     os.makedirs(write_dir, exist_ok=True)
 
-    geo_read_path = os.path.join(read_dir, "geographies.csv")
+    # results-only reads the year folder's own geographies.csv when there is one
+    # (from an earlier --geographies-only --year run), otherwise the full file.
+    geo_read_path = os.path.join(write_dir, "geographies.csv")
+    if not os.path.exists(geo_read_path):
+        geo_read_path = os.path.join(OUTPUT_DIR, "geographies.csv")
     geo_path = os.path.join(write_dir, "geographies.csv")
     results_path = os.path.join(write_dir, "results.csv")
 
@@ -579,7 +531,13 @@ if __name__ == "__main__":
         master_geos = master_geos[master_geos['year'].isin(args.year)].copy()
         if master_geos.empty:
             logging.error(f"No geographies found for year(s) {sorted(args.year)}. Exiting.")
+            logging.error("Results are matched to geographies by year, so those boundaries come first: "
+                          "add them to the shapefiles and run without --results-only.")
             exit(1)
+        missing_levels = set(GEO_LEVELS) - set(master_geos['geo_level'])
+        if missing_levels:
+            logging.warning(f"No {sorted(args.year)} geographies for: {sorted(missing_levels)}. "
+                            "Their results will be empty.")
         logging.info(f"{len(master_geos)} geographies for year(s) {sorted(args.year)}")
 
     # Step 2: Process CSVs

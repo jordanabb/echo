@@ -404,7 +404,7 @@ def process_csvs(master_geos, years=None):
                     )
 
             # Drop non-indicator columns (metadata cols that shouldn't be melted)
-            drop_cols = ['State', 'state', 'Name', 'name', 'SCHLEV', 'TotalPopulation', 'CountyFIPS']
+            drop_cols = ['State',  'Name', 'TotalPopulation']
             df.drop(columns=[c for c in drop_cols if c in df.columns], inplace=True, errors='ignore')
 
             dfs_for_type.append(df)
